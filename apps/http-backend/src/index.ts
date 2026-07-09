@@ -1,138 +1,143 @@
+import "dotenv/config";
 import express from "express";
-// dotenv/config MUST stay at the absolute top so environment variables load before monorepo packages evaluate
-import "dotenv/config"; 
-import { JWT_SECRET } from "@repo/backend-common/config";
 import jwt from "jsonwebtoken";
+import { JWT_SECRET } from '@repo/backend-common/config';
 import { middleware } from "./middleware";
-import { CreateRoomSchema, CreateUserSchema, SigninSchema } from "@repo/common/types";
+import { CreateUserSchema, SigninSchema, CreateRoomSchema } from "@repo/common/types";
 import { prisma } from "@repo/db";
+import cors from "cors";
 
 const app = express();
 app.use(express.json());
+app.use(cors())
 
-// ==================== SIGNUP ROUTE ====================
 app.post("/signup", async (req, res) => {
+
     const parsedData = CreateUserSchema.safeParse(req.body);
-
     if (!parsedData.success) {
-        return res.status(400).json({
-            message: "Invalid Inputs"
-        });
+        console.log(parsedData.error);
+        res.json({
+            message: "Incorrect inputs"
+        })
+        return;
     }
-
     try {
         const user = await prisma.user.create({
             data: {
-                email: parsedData.data.username,
-                password: parsedData.data.password, // TODO: Hash this password before production
+                email: parsedData.data?.username,
+                // TODO: Hash the pw
+                password: parsedData.data.password,
                 name: parsedData.data.name,
                 photo: ""
             }
-        });
-        
-        return res.json({
+        })
+        res.json({
             userId: user.id
-        });
-
-    } catch (e) {
-        console.error("SIGNUP ERROR:", e);
-        return res.status(500).json({
-            message: "Something went wrong"
-        });
+        })
+    } catch(e) {
+        res.status(411).json({
+            message: "User already exists with this username"
+        })
     }
-});
+})
 
-// ==================== SIGNIN ROUTE ====================
 app.post("/signin", async (req, res) => {
     const parsedData = SigninSchema.safeParse(req.body);
-    
     if (!parsedData.success) {
-        return res.status(400).json({
-            message: "Invalid Inputs"
-        });
+        res.json({
+            message: "Incorrect inputs"
+        })
+        return;
     }
 
-    try {
-        // Query exclusively by the unique identifier field (email)
-        const user = await prisma.user.findUnique({
-            where: {
-                email: parsedData.data.username
-            }
-        });
-
-        // Verify user existence
-        if (!user) {
-            return res.status(403).json({
-                message: "Invalid Credentials"
-            });
+    // TODO: Compare the hashed pws here
+    const user = await prisma.user.findFirst({
+        where: {
+            email: parsedData.data.username,
+            password: parsedData.data.password
         }
+    })
 
-        // Compare the password text safely
-        if (user.password !== parsedData.data.password) {
-            return res.status(403).json({
-                message: "Invalid Credentials"
-            });
-        }
-
-        // Generate the JWT token with the actual database user ID
-        const token = jwt.sign({
-            userId: user.id
-        }, JWT_SECRET);
-
-        return res.json({
-            token
-        });
-
-    } catch (e) {
-        console.error("SIGNIN ERROR:", e);
-        return res.status(500).json({
-            message: "Internal server error"
-        });
+    if (!user) {
+        res.status(403).json({
+            message: "Not authorized"
+        })
+        return;
     }
-});
 
-// ==================== ROOM ROUTE ====================
+    const token = jwt.sign({
+        userId: user?.id
+    }, JWT_SECRET);
+
+    res.json({
+        token
+    })
+})
+
 app.post("/room", middleware, async (req, res) => {
     const parsedData = CreateRoomSchema.safeParse(req.body);
-    
     if (!parsedData.success) {
-        return res.status(400).json({
-            message: "Invalid Inputs"
-        });
+        res.json({
+            message: "Incorrect inputs"
+        })
+        return;
     }
-
-    // Access userId added to req by your custom middleware
-    const userId = (req as any).userId;
-    if (!userId) {
-        return res.status(401).json({
-            message: "Unauthorized"
-        });
-    }
+    // @ts-ignore: TODO: Fix this
+    const userId = req.userId;
 
     try {
-        // Create the room using the valid parsed data
         const room = await prisma.room.create({
             data: {
                 slug: parsedData.data.name,
                 adminId: userId
-                // Add any extra schema relational links here if needed (e.g., adminId: userId)
+            }
+        })
+
+        res.json({
+            roomId: room.id
+        })
+    } catch(e) {
+        res.status(411).json({
+            message: "Room already exists with this name"
+        })
+    }
+})
+
+app.get("/chats/:roomId", async (req, res) => {
+    try {
+        const roomId = Number(req.params.roomId);
+        const messages = await prisma.chat.findMany({
+            where: {
+                roomId: roomId
+            },
+            orderBy: {
+                id: "asc"
             }
         });
 
-        return res.json({
-            roomId: room.id
-        });
-
-    } catch (e) {
-        console.error("ROOM CREATION ERROR:", e);
-        return res.status(500).json({
-            message: "Failed to create room"
-        });
+        res.json({
+            messages
+        })
+    } catch(e) {
+        console.log(e);
+        res.json({
+            messages: []
+        })
     }
-});
+    
+})
 
-// ==================== START SERVER ====================
-app.listen(3001, () => {
-    console.log("Server running smoothly on port 3001");
-});
+app.get("/room/:slug", async (req, res) => {
+    const slug = req.params.slug;
+    const room = await prisma.room.findFirst({
+        where: {
+            slug
+        }
+    });
 
+    res.json({
+        room
+    })
+})
+
+app.listen(3001);
